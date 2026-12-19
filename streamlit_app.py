@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
 import re
+import urllib.parse
 
 # =====================================
 # CONFIGURATION
@@ -13,7 +14,6 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-# Lecture des clés : priorité aux "Secrets" Streamlit, sinon valeurs par défaut
 def get_secret(name, default=""):
     try:
         return st.secrets[name]
@@ -40,7 +40,7 @@ SYSTEM_PROMPT = (
 MAX_HISTORY = 20
 
 # =====================================
-# STYLE (CSS personnalisé dans Streamlit)
+# STYLE
 # =====================================
 
 st.markdown(
@@ -72,22 +72,20 @@ st.markdown(
         margin: 6px 0; max-width: 90%;
         white-space: pre-wrap;
     }
-    .bubble-error {
-        background: #3a1f1d; color: #ef8a80;
-        padding: 10px 14px; border-radius: 12px;
-        margin: 6px 0; max-width: 90%;
-    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 # =====================================
-# ETAT DE LA SESSION
+# ETAT
 # =====================================
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
+
+if "input_key" not in st.session_state:
+    st.session_state.input_key = 0
 
 # =====================================
 # EN-TETE
@@ -107,7 +105,7 @@ st.markdown(
 )
 
 # =====================================
-# SIDEBAR : réglages / reset
+# SIDEBAR
 # =====================================
 
 with st.sidebar:
@@ -126,18 +124,19 @@ with st.sidebar:
         st.rerun()
 
 # =====================================
-# AFFICHAGE DES MESSAGES
+# FONCTIONS
 # =====================================
 
 def esc(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 def format_markdown_to_html(text):
-    """Petite conversion pour éviter les injections et garder code/gras."""
     html = esc(text)
-    html = re.sub(r"```(?:[\w+-]*\n)?([\s\S]*?)```",
-                  lambda m: "<pre><code>" + m.group(1).rstrip("\n") + "</code></pre>",
-                  html)
+    html = re.sub(
+        r"```(?:[\w+-]*\n)?([\s\S]*?)```",
+        lambda m: "<pre><code>" + m.group(1).rstrip("\n") + "</code></pre>",
+        html,
+    )
     html = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", html)
     html = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", html)
     return html
@@ -151,7 +150,6 @@ def whatsapp_link(text):
     body = "HERVE AI :\n" + text
     if len(body) > 1800:
         body = body[:1800] + "…"
-    import urllib.parse
     enc = urllib.parse.quote(body)
     if WA_NUMBER:
         num = re.sub(r"\D", "", WA_NUMBER).lstrip("00")
@@ -159,7 +157,6 @@ def whatsapp_link(text):
     return f"https://wa.me/?text={enc}"
 
 def speak_with_tts(text):
-    """Appel direct Fish Audio (côté serveur Streamlit)."""
     if not FISH_API_KEY:
         return None
     payload = {"text": plain_for_speech(text), "format": "mp3"}
@@ -186,20 +183,24 @@ def render_message(msg):
     role = msg["role"]
     content = msg["content"]
     if role == "user":
-        st.markdown(f'<div class="bubble-user">{esc(content)}</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="bubble-user">{esc(content)}</div>',
+            unsafe_allow_html=True,
+        )
     else:
         st.markdown(
             f'<div class="bubble-ai">{format_markdown_to_html(content)}</div>',
             unsafe_allow_html=True,
         )
-        # outils sous la réponse
         col1, col2, col3 = st.columns([1, 1, 1])
         with col1:
             audio = st.session_state.get(f"audio_{msg.get('id')}")
             if audio:
                 st.audio(audio, format="audio/mpeg")
         with col2:
-            st.link_button("📲 WhatsApp", whatsapp_link(content), use_container_width=True)
+            st.link_button(
+                "📲 WhatsApp", whatsapp_link(content), use_container_width=True
+            )
         with col3:
             if st.button("🔊 Lire", key=f"tts_{msg.get('id')}", use_container_width=True):
                 with st.spinner("Génération de la voix…"):
@@ -210,19 +211,20 @@ def render_message(msg):
                 else:
                     st.warning("Voix Fish indisponible (pas de clé ou erreur).")
 
+# =====================================
+# AFFICHAGE DES MESSAGES
+# =====================================
+
 for i, m in enumerate(st.session_state.messages):
     if "id" not in m:
         m["id"] = i
     render_message(m)
 
 # =====================================
-# ZONE DE SAISIE
+# SAISIE
 # =====================================
 
 st.markdown("---")
-
-if "input_key" not in st.session_state:
-    st.session_state.input_key = 0
 
 with st.form(key=f"chat_form_{st.session_state.input_key}", clear_on_submit=True):
     user_text = st.text_area(
@@ -242,9 +244,13 @@ if send and user_text.strip():
         st.error("Configurez OPENROUTER_API_KEY dans les Secrets Streamlit.")
     else:
         user_text = user_text.strip()
-        st.session_state.messages.append({
-            "role": "user", "content": user_text, "id": len(st.session_state.messages)
-        })
+        st.session_state.messages.append(
+            {
+                "role": "user",
+                "content": user_text,
+                "id": len(st.session_state.messages),
+            }
+        )
 
         history = [{"role": "system", "content": SYSTEM_PROMPT}] + [
             {"role": m["role"], "content": m["content"]}
@@ -272,19 +278,23 @@ if send and user_text.strip():
                 data = r.json()
                 answer = data["choices"][0]["message"]["content"]
             except Exception as e:
-                answer = None
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": "❌ Erreur : " + str(e),
-                    "id": len(st.session_state.messages),
-                })
+                st.session_state.messages.append(
+                    {
+                        "role": "assistant",
+                        "content": "❌ Erreur : " + str(e),
+                        "id": len(st.session_state.messages),
+                    }
+                )
+                st.session_state.input_key += 1
                 st.rerun()
 
         if answer:
-            st.session_state.messages.append({
-                "role": "assistant",
-                "content": answer,
-                "id": len(st.session_state.messages),
-            })
+            st.session_state.messages.append(
+                {
+                    "role": "assistant",
+                    "content": answer,
+                    "id": len(st.session_state.messages),
+                }
+            )
             st.session_state.input_key += 1
-            st.rerun()    + f"    'photo': {d['photo']!r},\n}}", language="python")
+            st.rerun()
